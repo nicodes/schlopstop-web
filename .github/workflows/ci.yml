@@ -1,6 +1,8 @@
 name: Build & Test
+run-name: "${{ case(github.event.pull_request.draft == true, format('Draft PR #{0} \u00b7 ', github.event.pull_request.number), '') }}${{ github.event.pull_request.title || github.event.head_commit.message || github.ref_name }}"
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   merge_group:
@@ -12,7 +14,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   frontend:
-    name: Frontend build and environment tests
+    if: "${{ (github.event.pull_request.draft != true) }}"
+    name: "${{ case(github.event.pull_request.draft == true, 'Draft - ', '') }}Frontend build and environment tests"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
