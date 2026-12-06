@@ -1,74 +1,83 @@
-name: Build & Test
-run-name: "${{ case(github.event.pull_request.draft == true, format('Draft PR #{0} \u00b7 ', github.event.pull_request.number), '') }}${{ github.event.pull_request.title || github.event.head_commit.message || github.ref_name }}"
+name: ci
+run-name: >-
+  ${{ inputs.head != '' && format('validate #{0} {1} {2}', inputs.pr, inputs.head, inputs.source) || 'ci' }}
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
-  merge_group:
   workflow_dispatch:
-permissions:
-  contents: read
+    inputs:
+      source:
+        description: Expected merged main revision
+        type: string
+        required: false
+      pr:
+        description: Pull request number for proposed merge validation
+        type: string
+      head:
+        description: Expected dependency pull request head
+        type: string
+
+permissions: {}
+
 concurrency:
-  group: frontend-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ inputs.head || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  frontend:
-    if: "${{ (github.event.pull_request.draft != true) }}"
-    name: "${{ case(github.event.pull_request.draft == true, 'Draft - ', '') }}Frontend build and environment tests"
+  test:
+    name: >-
+      ${{ github.event.pull_request.draft == true && 'Draft - Frontend build and environment tests' || inputs.head != '' && 'Validate dependency merge' || 'Frontend build and environment tests' }}
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40
+    permissions:
+      contents: read
     steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@v7
         with:
+          fetch-depth: ${{ inputs.head != '' && '0' || '1' }}
           persist-credentials: false
-      - name: Prepare pinned SDKs
-        uses: nicodes/tools/setup@a88380ae0f434b1dd318293db3d0828a6facc66b
+      - name: Confirm dispatched source
+        if: github.event_name == 'workflow_dispatch' && inputs.source != ''
         env:
-          GH_TOKEN: ${{ github.token }}
-          MISE_GITHUB_TOKEN: ${{ github.token }}
-        timeout-minutes: 5
-      - name: Report exact SDK versions
+          AKROS_EXPECTED_SOURCE: ${{ inputs.source }}
+        run: test "$GITHUB_SHA" = "$AKROS_EXPECTED_SOURCE"
+      - name: Prepare proposed dependency merge
+        id: merge
+        if: inputs.head != ''
+        env:
+          AKROS_BASE: ${{ inputs.source }}
+          AKROS_HEAD: ${{ inputs.head }}
         run: |
-          mise exec -- node --version
-          mise exec -- pnpm --version
-      - name: Install locked dependencies
-        run: mise run setup
-        timeout-minutes: 5
-      - name: Test actual framework environment loading
-        run: mise run test
-        timeout-minutes: 2
-      - name: Build frontend
-        run: mise run build
-        timeout-minutes: 5
-      - name: Preserve built frontend
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          set -euo pipefail
+          test "$GITHUB_ACTOR" = 'github-actions[bot]'
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$AKROS_BASE"
+          test "$(git rev-parse HEAD)" = "$AKROS_BASE"
+          [[ "$AKROS_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          git -c user.name=Akros -c user.email=akros@example.invalid -c commit.gpgsign=false \
+            merge --no-ff --no-edit "$AKROS_HEAD"
+          test "$(git show -s --format=%P HEAD)" = "$AKROS_BASE $AKROS_HEAD"
+          printf 'tree=%s\n' "$(git show -s --format=%T HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: ./.akros
+      - run: mise run setup
+      - run: mise run check
+      - uses: actions/upload-artifact@v7
         with:
           name: frontend-${{ github.sha }}
           path: dist/
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Check out integration verification tools
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: nicodes/tools
-          ref: 6a651cc9c59c0cec127f987bcbac0074352e88b5
-          path: .artifacts/dependency-tools
-          persist-credentials: false
-      - name: Record tested integration identity
-        if: github.event_name == 'pull_request'
-        env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: /usr/bin/python3 -I -B .artifacts/dependency-tools/helpers/integration-identity.py
-      - name: Upload integration identity
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: fleet-integration-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .artifacts/fleet-integration.json
-          if-no-files-found: error
-          retention-days: 7
           include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+      - name: Validated tree ${{ steps.merge.outputs.tree }}
+        if: inputs.head != ''
+        env:
+          AKROS_TREE: ${{ steps.merge.outputs.tree }}
+        run: |
+          set -euo pipefail
+          test "$(git show -s --format=%T HEAD)" = "$AKROS_TREE"
+          git diff --quiet HEAD --

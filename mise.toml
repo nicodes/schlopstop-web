@@ -1,20 +1,44 @@
 [tools]
 node = "26.13.0"
 pnpm = "9.15.9"
+actionlint = "1.7.12"
+shellcheck = "0.11.0"
+"github:nicodes/akros" = "0.0.17"
+gh = "2.83.0"
+gitleaks = "8.30.1"
 
-[env]
-MISE_AUTO_INSTALL = "false"
-MISE_EXEC_AUTO_INSTALL = "false"
-MISE_TASK_RUN_AUTO_INSTALL = "false"
+[settings.task]
+run_auto_install = false
+
+[tasks.help]
+description = "List the frontend's contributor tasks"
+run = "printf '%s\\n' 'mise run setup' 'mise run check' 'mise run build' 'mise run test' 'mise run clean'"
 
 [tasks.setup]
-description = "Install the locked frontend dependencies"
-run = "pnpm install --frozen-lockfile"
-
-[tasks.test]
-description = "Verify actual framework process-only environment loading"
-run = "pnpm run test"
+description = "Install the pinned tools and locked frontend dependencies"
+run = ["mise install --locked", "mise exec -- akros --fetch", "pnpm install --frozen-lockfile"]
 
 [tasks.build]
-description = "Build the frontend with its native checks"
-run = "pnpm run build"
+description = "Type check and build the Astro site"
+run = ["akros clean dist .astro", "pnpm run build"]
+
+[tasks."test:lint"]
+description = "Validate Akros and GitHub Actions policy"
+run = ["actionlint", "akros check"]
+
+[tasks."test:security"]
+description = "Scan authored frontend source"
+run = "gitleaks dir --redact --no-banner --max-target-megabytes=4 --config .gitleaks.toml ."
+
+[tasks.test]
+description = "Verify native Astro process-only environment loading"
+depends = ["test:lint", "test:security"]
+run = "pnpm run test"
+
+[tasks.check]
+description = "Run the complete site gate"
+run = ["mise run test", "mise run build", "test -s dist/index.html"]
+
+[tasks.clean]
+description = "Remove generated Astro output"
+run = "akros clean dist .astro"
